@@ -1,0 +1,159 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "海信爱家",
+        "description": "请输入您的海信爱家账号信息",
+        "data": {
+          "username": "用户名",
+          "password": "密码"
+        }
+      },
+      "home": {
+        "title": "选择家庭",
+        "description": "请选择要添加设备的家庭",
+        "data": {
+          "home_id": "家庭"
+        }
+      },
+      "device": {
+        "title": "选择设备",
+        "description": "请选择要添加到Home Assistant的设备",
+        "data": {
+          "ac_device_ids": "空调设备",
+          "fresh_air_device_ids": "新风设备"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "用户名或密码错误",
+      "no_devices": "未找到设备",
+      "device_list_failed": "获取设备列表失败",
+      "customer_id_missing": "无法获取客户ID，请重新登录",
+      "cannot_connect": "无法连接到服务器",
+      "unknown": "未知错误"
+    },
+    "abort": {
+      "already_configured": "该账号已经配置过了"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "选项配置",
+        "description": "配置海信爱家集成的选项\n\n更新间隔: {min_interval} - {max_interval} 秒（默认: {default_interval} 秒）",
+        "data": {
+          "update_interval": "更新间隔（秒）"
+        }
+      }
+    },
+    "error": {
+      "invalid_interval": "更新间隔必须在 {min_interval} 到 {max_interval} 秒之间"
+    }
+  },
+  "entity": {
+    "climate": {
+      "hisense_ac": {
+        "name": "空调",
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "auto": "自动",
+              "low": "低风",
+              "medium": "中风",
+              "high": "高风"
+            }
+          },
+          "hvac_mode": {
+            "state": {
+              "off": "关闭",
+              "cool": "制冷",
+              "heat": "制热",
+              "dry": "除湿",
+              "fan_only": "送风"
+            }
+          }
+        }
+      }
+    },
+    "fan": {
+      "hisense_fresh_air": {
+        "name": "新风系统",
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "energy_save": "节能",
+              "circulation": "循环",
+              "ventilate": "通风",
+              "smart_auto": "智能"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "force_update": {
+        "name": "强制更新"
+      },
+      "refresh_token": {
+        "name": "刷新令牌"
+      }
+    },
+    "select": {
+      "countdown_timer": {
+        "name": "倒计时定时",
+        "state": {
+          "off": "关闭",
+          "0_5h": "0.5小时",
+          "1h": "1小时",
+          "1_5h": "1.5小时",
+          "2h": "2小时",
+          "2_5h": "2.5小时",
+          "3h": "3小时",
+          "3_5h": "3.5小时",
+          "4h": "4小时",
+          "4_5h": "4.5小时",
+          "5h": "5小时",
+          "5_5h": "5.5小时",
+          "6h": "6小时",
+          "6_5h": "6.5小时",
+          "7h": "7小时",
+          "7_5h": "7.5小时",
+          "8h": "8小时",
+          "8_5h": "8.5小时",
+          "9h": "9小时",
+          "9_5h": "9.5小时",
+          "10h": "10小时",
+          "11h": "11小时",
+          "12h": "12小时",
+          "13h": "13小时",
+          "14h": "14小时",
+          "15h": "15小时",
+          "16h": "16小时",
+          "17h": "17小时",
+          "18h": "18小时",
+          "19h": "19小时",
+          "20h": "20小时",
+          "21h": "21小时",
+          "22h": "22小时",
+          "23h": "23小时",
+          "24h": "24小时"
+        }
+      }
+    }
+  },
+  "services": {
+    "force_update": {
+      "name": "强制更新",
+      "description": "强制更新设备状态"
+    },
+    "refresh_token": {
+      "name": "刷新令牌",
+      "description": "刷新访问令牌"
+    },
+    "set_timer": {
+      "name": "设置定时",
+      "description": "设置设备倒计时定时"
+    }
+  }
+}

@@ -1,0 +1,469 @@
+"""
+海信新风系统风扇实体模块
+
+此模块实现Home Assistant的FanEntity，用于控制海信新风系统。
+通过此实体，用户可以控制新风系统的开关、风速和模式。
+
+支持功能：
+- 开关机控制
+- 风速调节（百分比控制）
+- 模式切换（节能/循环/通风/智能）
+
+设备类型：
+- 新风系统（Fresh Air System）
+"""
+import asyncio
+import logging
+from datetime import datetime
+from homeassistant.components.fan import FanEntity, FanEntityFeature
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from .const import DOMAIN
+
+# 获取日志记录器
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup_entry(hass, config_entry, async_add_entities):
+    """
+    设置风扇实体
+
+    为每个新风系统设备创建风扇实体，使用Coordinator获取数据。
+
+    参数:
+        hass: Home Assistant实例
+        config_entry: 配置条目
+        async_add_entities: 添加实体的回调函数
+    """
+    # 获取协调器和设备
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]["coordinator"]
+    devices = hass.data[DOMAIN][config_entry.entry_id]["devices"]
+
+    entities = []
+    for device_id, api in devices.items():
+        # 通过检查mode_lookup属性判断是否为新风设备
+        if hasattr(api, 'mode_lookup'):
+            entities.append(HisenseFreshAirFan(coordinator, api, config_entry.entry_id, device_id))
+
+    async_add_entities(entities, True)
+
+
+class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
+    """
+    海信新风系统风扇实体
+
+    继承自CoordinatorEntity和FanEntity，实现新风系统的控制功能。
+    通过协调器获取设备状态，减少API调用次数。
+    """
+
+    _attr_has_entity_name = True  # 使用实体名称翻译
+    _attr_name = None  # 使用设备名称
+
+    def __init__(self, coordinator, api, config_entry_id, device_id):
+        """
+        初始化新风系统风扇实体
+
+        参数:
+            coordinator: 数据更新协调器
+            api: 新风设备API实例
+            config_entry_id: 配置条目ID
+            device_id: 设备ID
+        """
+        super().__init__(coordinator)
+        self._api = api
+        self._config_entry_id = config_entry_id
+        self._device_id = device_id
+        self._attr_unique_id = f"{device_id}_fresh_air"  # 唯一ID
+
+        # 设置支持的特性
+        self._attr_supported_features = (
+            FanEntityFeature.TURN_ON |      # 开机
+            FanEntityFeature.TURN_OFF |     # 关机
+            FanEntityFeature.SET_SPEED |    # 设置风速
+            FanEntityFeature.PRESET_MODE    # 预设模式
+        )
+
+        # 设置预设模式列表（中文显示），只包含模式选项
+        self._attr_preset_modes = ["节能新风", "循环净化", "普通换气", "智慧自动"]
+        
+        # 预设模式映射（中文到英文）
+        self._preset_mode_map = {
+            "节能新风": "energy_save",
+            "循环净化": "circulation",
+            "普通换气": "ventilate",
+            "智慧自动": "smart_auto"
+        }
+        # 预设模式反向映射（英文到中文）
+        self._preset_mode_reverse_map = {
+            "energy_save": "节能新风",
+            "circulation": "循环净化",
+            "ventilate": "普通换气",
+            "smart_auto": "智慧自动"
+        }
+        self._attr_speed_count = 7  # 风速档位数量（自动、微风、超低、低风、中风、高风、超高）
+        
+        # 定时选项列表
+        self._timer_options = self._api.get_timer_options()
+        # 初始化定时状态
+        self._timer_preset_mode = "关闭"
+        
+        # 定时相关属性
+        self._attr_extra_state_attributes = {
+            "timer_status": "off",
+            "timer_hours": 0,
+            "timer_option": "关闭",
+            "timer_preset_modes": self._timer_options
+        }
+        
+        # 设置实体图标
+        self._attr_icon = "mdi:air-filter"
+
+    @property
+    def device_info(self):
+        """
+        返回设备信息
+
+        返回:
+            dict: 设备信息字典，用于将实体关联到设备
+        """
+        # 使用显示名称（房间+设备类型）
+        device_name = self._api.display_name if self._api.display_name else "新风系统"
+        return {
+            "identifiers": {(DOMAIN, self._api.device_id)},
+            "name": device_name,
+            "manufacturer": "Hisense",
+        }
+
+    @property
+    def available(self) -> bool:
+        """
+        返回实体是否可用
+
+        检查设备是否在线。
+
+        返回:
+            bool: 设备在线返回True
+        """
+        status = self.coordinator.get_device_status(self._device_id)
+        return status.get("available", True)
+
+    @property
+    def is_on(self):
+        """
+        返回设备是否开启
+
+        检查设备的电源状态。
+
+        返回:
+            bool: 开启返回True
+        """
+        status = self.coordinator.get_device_status(self._device_id)
+        return status.get("power_on", False)
+
+    @property
+    def percentage(self):
+        """
+        返回当前风速百分比
+
+        将设备的风速状态映射为0-100的百分比值。
+
+        返回:
+            int: 风速百分比（0-100）
+        """
+        status = self.coordinator.get_device_status(self._device_id)
+        fan_speed = status.get("fan_speed", "auto")
+        speed_map = {
+            "auto": 0,       # 自动
+            "breeze": 16,    # 微风
+            "ultra_low": 33, # 超低
+            "low": 50,       # 低风
+            "medium": 66,    # 中风
+            "high": 83,      # 高风
+            "ultra_high": 100 # 超高
+        }
+        return speed_map.get(fan_speed, 0)
+
+    @property
+    def preset_mode(self):
+        """
+        返回当前预设模式
+
+        获取设备的当前运行模式。
+
+        返回:
+            str: 当前模式（节能新风/循环净化/普通换气/智慧自动）
+        """
+        status = self.coordinator.get_device_status(self._device_id)
+        mode = status.get("mode", "energy_save")
+        # 将英文模式转换为中文
+        return self._preset_mode_reverse_map.get(mode, "节能新风")
+    
+    @property
+    def timer_preset_mode(self):
+        """
+        返回当前定时预设模式
+
+        获取设备的当前定时设置。
+
+        返回:
+            str: 当前定时选项（如"关闭"、"1小时"等）
+        """
+        # 从协调器获取定时信息，与APP同步
+        status = self.coordinator.get_device_status(self._device_id)
+
+        # 首先检查本地定时状态
+        if hasattr(self._api, 'fan_speed_lookup'):  # 新风系统
+            # 新风系统使用本地定时，检查状态中是否包含定时信息
+            # 这里需要根据实际的本地定时状态字段来调整
+            # 暂时使用额外属性中的定时状态
+            return self._attr_extra_state_attributes.get("timer_option", "关闭")
+        else:  # 空调系统
+            # 空调使用云端定时
+            timer_list = status.get("timer_list", [])
+
+            if timer_list:
+                # 找到最新的定时任务
+                latest_timer = None
+                for timer in timer_list:
+                    if timer.get("status") == "1":  # 1表示定时任务有效
+                        latest_timer = timer
+                        break
+
+                if latest_timer:
+                    # 解析定时时间
+                    time_point = latest_timer.get("timePoint", "")
+                    # 计算定时小时数
+                    try:
+                        now = datetime.now()
+                        target_time = datetime.strptime(time_point, "%H:%M").replace(year=now.year, month=now.month, day=now.day)
+                        if target_time < now:
+                            # 如果目标时间已经过去，视为今天的定时
+                            pass
+                        # 计算小时差
+                        hours = (target_time - now).total_seconds() / 3600
+                        # 找到最接近的定时选项
+                        closest_option = None
+                        min_diff = float('inf')
+                        for option in self._timer_options:
+                            if option == "关闭":
+                                continue
+                            option_hours = float(option.replace("小时", ""))
+                            diff = abs(option_hours - hours)
+                            if diff < min_diff:
+                                min_diff = diff
+                                closest_option = option
+                        if closest_option:
+                            return closest_option
+                    except (ValueError, TypeError):
+                        _LOGGER.debug(f"解析定时时间失败: {time_point}")
+
+        # 没有定时任务，返回"关闭"
+        return "关闭"
+
+    async def async_turn_on(self, percentage: int = None, preset_mode: str = None):
+        """
+        开启新风系统
+
+        开启设备电源，并可选择性地设置风速和模式。
+
+        参数:
+            percentage: 风速百分比（可选）
+            preset_mode: 预设模式（可选）
+        """
+        # 当设备状态改变时，取消定时任务
+        await self.async_cancel_timer()
+        
+        success = await self._api.turn_on()
+        
+        # 如果指定了风速，设置风速
+        if success and percentage is not None:
+            await self.async_set_percentage(percentage)
+
+        # 如果指定了模式，设置模式
+        if success and preset_mode is not None:
+            await self.async_set_preset_mode(preset_mode)
+
+        # 由于我们现在有了本地状态管理和状态变化通知，不需要手动刷新
+        # 操作成功后，本地状态会立即更新并通知协调器
+        # 但为了确保界面立即更新，我们调用 async_write_ha_state()
+        if success:
+            self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs):
+        """
+        关闭新风系统
+
+        关闭设备电源。
+        """
+        # 当设备状态改变时，取消定时任务
+        await self.async_cancel_timer()
+        
+        success = await self._api.turn_off()
+        # 由于我们现在有了本地状态管理和状态变化通知，不需要手动刷新
+        # 操作成功后，本地状态会立即更新并通知协调器
+        # 但为了确保界面立即更新，我们调用 async_write_ha_state()
+        if success:
+            self.async_write_ha_state()
+
+    async def async_set_percentage(self, percentage: int):
+        """
+        设置风速百分比
+
+        将百分比映射到对应的风速档位ID。
+
+        参数:
+            percentage: 风速百分比（0-100）
+        """
+        # 当设备状态改变时，取消定时任务
+        await self.async_cancel_timer()
+        
+        # 将百分比映射到风速档位ID
+        if percentage == 0:
+            speed_id = 0  # 自动
+        elif percentage <= 16:
+            speed_id = 1  # 微风
+        elif percentage <= 33:
+            speed_id = 2  # 超低
+        elif percentage <= 50:
+            speed_id = 3  # 低风
+        elif percentage <= 66:
+            speed_id = 4  # 中风
+        elif percentage <= 83:
+            speed_id = 5  # 高风
+        else:
+            speed_id = 6  # 超高
+
+        # 调用API设置风速
+        success = await self._api.set_fan_speed(speed_id)
+        if success:
+            _LOGGER.debug(f"风速设置成功: {speed_id}")
+            # 由于我们现在有了本地状态管理和状态变化通知，不需要等待API响应
+            # 操作成功后，本地状态会立即更新并通知协调器
+            # 但为了确保界面立即更新，我们调用 async_write_ha_state()
+            self.async_write_ha_state()
+        else:
+            _LOGGER.error(f"风速设置失败: {speed_id}")
+
+    async def async_set_preset_mode(self, preset_mode: str):
+        """
+        设置预设模式
+
+        将预设模式名称映射到对应的API模式ID。
+
+        参数:
+            preset_mode: 预设模式（节能新风/循环净化/普通换气/智慧自动）
+        """
+        # 将中文模式转换为英文
+        if preset_mode in self._preset_mode_map:
+            preset_mode_en = self._preset_mode_map[preset_mode]
+        else:
+            preset_mode_en = preset_mode
+        
+        # 模式映射表（模式名称 -> API值）
+        mode_map = {
+            "energy_save": 0,   # 节能
+            "circulation": 1,   # 循环
+            "ventilate": 2,     # 通风
+            "smart_auto": 3     # 智能
+        }
+        mode_id = mode_map.get(preset_mode_en, 0)
+
+        # 调用API设置模式
+        success = await self._api.set_mode(mode_id)
+        if success:
+            _LOGGER.debug(f"预设模式设置成功: {preset_mode}")
+            # 由于我们现在有了本地状态管理和状态变化通知，不需要等待API响应
+            # 操作成功后，本地状态会立即更新并通知协调器
+            # 但为了确保界面立即更新，我们调用 async_write_ha_state()
+            self.async_write_ha_state()
+        else:
+            _LOGGER.error(f"预设模式设置失败: {preset_mode}")
+
+    async def async_set_timer_preset(self, preset_mode: str):
+        """
+        设置定时预设模式
+
+        参数:
+            preset_mode: 定时选项（如 "0.5小时", "1小时", "关闭"）
+        """
+        if preset_mode == "关闭":
+            # 取消定时
+            await self.async_cancel_timer()
+            self._attr_extra_state_attributes.update({"timer_option": "关闭"})
+            self._timer_preset_mode = "关闭"
+        else:
+            # 解析小时数
+            hours_str = preset_mode.replace("小时", "")
+            try:
+                hours = float(hours_str)
+                # 检查当前设备状态，自动确定定时动作
+                status = self.coordinator.get_device_status(self._device_id)
+                current_power = status.get("power_on", False)
+                # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
+                action = "off" if current_power else "on"
+                
+                success = await self._api.start_countdown_timer(hours, action)
+                if success:
+                    self._attr_extra_state_attributes.update({
+                        "timer_status": "on",
+                        "timer_hours": hours,
+                        "timer_option": preset_mode
+                    })
+                    self._timer_preset_mode = preset_mode
+                    _LOGGER.debug(f"设置定时成功: {preset_mode}")
+                else:
+                    _LOGGER.error(f"设置定时失败: {preset_mode}")
+            except ValueError:
+                _LOGGER.error(f"无效的定时选项: {preset_mode}")
+        # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
+        # 设备状态中不包含定时信息，刷新会导致定时状态丢失
+
+    async def async_set_timer(self, hours: float, action: str = None):
+        """
+        设置定时任务（保留原方法以兼容旧调用）
+
+        参数:
+            hours: 定时时间（小时）
+            action: 动作类型（on/off），为None时自动根据设备状态确定
+        """
+        # 如果action为None，根据设备状态自动确定
+        if action is None:
+            status = self.coordinator.get_device_status(self._device_id)
+            current_power = status.get("power_on", False)
+            # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
+            action = "off" if current_power else "on"
+        
+        success = await self._api.start_countdown_timer(hours, action)
+        if success:
+            # 找到对应的选项
+            option = f"{hours}小时" if hours == int(hours) else f"{hours}小时"
+            self._attr_extra_state_attributes.update({
+                "timer_status": "on",
+                "timer_hours": hours,
+                "timer_option": option
+            })
+            self._timer_preset_mode = option
+            _LOGGER.debug(f"设置定时成功: {hours}小时")
+        else:
+            _LOGGER.error(f"设置定时失败: {hours}小时")
+        # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
+        # 设备状态中不包含定时信息，刷新会导致定时状态丢失
+
+    async def async_cancel_timer(self):
+        """
+        取消定时任务
+        """
+        success = await self._api.cancel_countdown_timer()
+        if success:
+            self._attr_extra_state_attributes.update({
+                "timer_status": "off",
+                "timer_hours": 0,
+                "timer_option": "关闭"
+            })
+            self._timer_preset_mode = "关闭"
+            _LOGGER.debug("取消定时成功")
+        else:
+            _LOGGER.error("取消定时失败")
+        # 取消定时不需要立即刷新设备状态，因为定时是通过云端API设置的
+        # 设备状态中不包含定时信息，刷新会导致定时状态丢失
+
+

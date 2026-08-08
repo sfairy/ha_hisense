@@ -1,0 +1,309 @@
+# ============================================================
+# Home Assistant 主题配置文件（themes/visionos.yaml）
+# ============================================================
+# 
+# 文件说明：
+# 本文件定义了 visionOS 风格的 Home Assistant 主题，包含两个变体：
+# 1. visionos_light_on：开灯场景主题（深色背景）
+# 2. visionos_light_off：关灯场景主题（浅色背景）
+#
+# 主题特点：
+# - 采用毛玻璃拟态（Glassmorphism）设计风格
+# - 卡片具有半透明背景、模糊效果和精致阴影
+# - 使用 iOS 风格的语义色彩系统
+# - 支持根据灯光状态自动切换主题（通过自动化实现）
+#
+# 使用方式：
+# 1. 将本文件放置在 Home Assistant 配置目录的 themes/ 文件夹中
+# 2. 在 configuration.yaml 中包含：frontend: themes: !include_dir_merge_named themes/
+# 3. 在 Home Assistant 设置中选择此主题
+# 4. 通过自动化（automations.yaml）实现主题自动切换
+#
+# 技术说明：
+# - card-mod-card 使用 CSS 文本块（|）；在该块内用 /* ... */ 注释，避免 YAML 注释进入 CSS
+# - 使用 YAML 锚点（&visionos_common）实现配置复用
+# - 通过 YAML 合并键（<<: *visionos_common）实现配置继承
+#
+# ============================================================
+# 开灯场景主题（深色背景）
+# ============================================================
+# 功能说明：
+# 当任意灯光开启时，使用此主题
+# 深色背景配合开灯场景，营造温馨的夜间氛围
+#
+visionos_light_on: &visionos_common  # 主题名称，&visionos_common 为 YAML 锚点，用于配置复用
+  # ============================================================
+  # 背景与全局色彩配置
+  # ============================================================
+  background-image: "center / cover no-repeat fixed url('/local/light_on.png')" # 背景图（开灯场景）
+  primary-background-color: rgb(25, 24, 22) # 主背景色（页面/对话框/抽屉等）
+  secondary-background-color: rgb(25, 24, 22) # 次级背景色（卡片/列表等）
+  app-header-background-color: rgba(25, 24, 22, 0.3) # 顶部栏半透明背景
+  ha-card-background: rgba(0, 0, 0, 0.3) # 卡片毛玻璃底色（透明黑）
+  app-theme-color: rgb(0, 0, 0) # 浏览器/PWA 主题色（地址栏等）
+  lovelace-background: var(--background-image) # Lovelace 全局背景引用上面的背景图
+  background-overlay: radial-gradient(1200px 800px at 50% 20%, rgba(255,255,255,0.15), rgba(0,0,0,0.25)) # 背景叠加的径向渐变，提升层次
+  # ============================================================
+  # 文本与分隔线颜色配置
+  # ============================================================
+  light-primary-color: "#B6B6C1" # 浅色主色，用于次要元素/图标
+  divider-color: rgba(152, 152, 157, 0.3) # 分隔线颜色
+  accent-color: var(--primary-color) # 强调色，引用主题主色
+  primary-text-color: rgba(255, 255, 255, 0.96) # 主文字颜色（深背景下可读）
+  secondary-text-color: "#d3d3d3" # 次文字颜色
+  text-primary-color: var(--primary-text-color) # 别名：部分组件引用此变量
+  disabled-text-color: rgba(208, 208, 208, 0.5) # 禁用态文字/图标颜色
+  text-dark-color: var(--primary-text-color) # “暗色”文本变量，深背景下仍用白色
+  # ============================================================
+  # 侧边栏样式配置
+  # ============================================================
+  sidebar-background-color: var(--secondary-background-color) # 侧边栏背景
+  sidebar-icon-color: var(--light-primary-color) # 侧边栏图标
+  sidebar-text-color: "#F1F1F1" # 侧边栏文字
+  sidebar-selected-background-color: var(--primary-background-color) # 选中项背景
+  sidebar-selected-icon-color: var(--primary-text-color) # 选中项图标
+  sidebar-selected-text-color: var(--sidebar-selected-icon-color) # 选中项文字（跟随图标）
+  # ============================================================
+  # 状态图标与通用状态颜色配置
+  # ============================================================
+  state-icon-color: var(--primary-text-color) # 默认状态图标颜色
+  state-icon-active-color: var(--yellow-color) # 活跃态图标颜色（提示）
+  state-icon-unavailable-color: var(--disabled-text-color) # 不可用态图标颜色
+  state-inactive-color: var(--disabled-text-color) # 非活跃态颜色
+  paper-item-icon-active-color: var(--state-icon-active-color) # 旧版组件活跃图标颜色
+  # ============================================================
+  # 滑块组件样式配置（paper/ha-slider）
+  # ============================================================
+  paper-slider-knob-color: "#FFFFFF" # 滑块圆点颜色
+  paper-slider-knob-start-color: var(--paper-slider-knob-color) # 滑块初始圆点颜色
+  paper-slider-pin-color: var(--paper-slider-knob-color) # 数值提示 pin 颜色
+  paper-slider-active-color: "#0984ff" # 已激活轨道颜色
+  paper-slider-secondary-color: var(--paper-slider-knob-color) # 次级轨道颜色
+  paper-slider-container-color: rgba(255, 255, 255, 0.5) # 轨道容器颜色
+  paper-slider-font-color: "#000" # 滑块浮标文字颜色
+  ha-slider-background: none !important # 移除默认滑块背景
+  # ============================================================
+  # 标签徽章样式配置（label-badge）
+  # ============================================================
+  label-badge-background-color: "#23232E" # 徽章背景色
+  label-badge-text-color: "#F1F1F1" # 徽章文字颜色
+  label-badge-red: rgba(255, 159, 9, 0.7) # 徽章红色变体（警示）
+  # ============================================================
+  # 卡片视觉样式配置
+  # ============================================================
+  # 卡片采用毛玻璃拟态设计，具有半透明背景、模糊效果和精致阴影
+  card-background-color: var(--secondary-background-color) # 卡片背景（旧变量）
+  paper-listbox-background-color: var(--primary-background-color) # 列表背景
+  ha-card-border-radius: 20px # 卡片圆角半径
+  paper-card-background-color: var(--ha-card-background) # 卡片玻璃底色
+  rgb-card-background-color: rgb(10, 10, 10) # RGB 灯卡片专用背景
+  ha-card-border-width: 0 # 去掉卡片边框
+  ha-card-backdrop-filter: blur(20px) # 毛玻璃强度
+  ha-card-box-shadow: 0.5px 0.5px 1px 0px rgba(255, 255, 255, 0.40) inset, -0.5px -0.5px 1px 0px rgba(255, 255, 255, 0.10) inset, 0px 1px 2px 0px rgba(0, 0, 0, 0.10) # 组合内外阴影提升立体感
+  # ============================================================
+  # 开关组件与表格样式配置
+  # ============================================================
+  paper-toggle-button-checked-button-color: "#484848" # 选中按钮颜色
+  paper-toggle-button-checked-bar-color: "#484848" # 选中轨道颜色
+  paper-toggle-button-unchecked-button-color: var(--paper-toggle-button-checked-button-color) # 未选中按钮颜色
+  paper-toggle-button-unchecked-bar-color: var(--disabled-text-color) # 未选中轨道颜色
+  table-row-background-color: var(--primary-background-color) # 表格行背景
+  table-row-alternative-background-color: var(--secondary-background-color) # 交替行背景
+  switch-checked-track-color: var(--green-color) # 开启轨道颜色
+  switch-checked-button-color: "#FFF" # 开启按钮颜色
+  switch-unchecked-track-color: var(--disabled-text-color) # 关闭轨道颜色
+  switch-unchecked-button-color: "#FFF" # 关闭按钮颜色
+  # ============================================================
+  # 对话框与头部样式配置
+  # ============================================================
+  ha-dialog-surface-backdrop-filter: var(--ha-card-backdrop-filter) # 对话框毛玻璃强度
+  dialog-box-shadow: var(--ha-card-box-shadow) # 对话框阴影样式
+  ha-dialog-surface-background: var(--ha-card-background) # 对话框背景
+  app-header-backdrop-filter: var(--ha-card-backdrop-filter) # 顶部栏毛玻璃强度
+  app-header-edit-background-color: rgba(0, 0, 0, 0.2) # 编辑模式顶部栏背景
+  # ============================================================
+  # 语义色板配置（iOS 风格）
+  # ============================================================
+  # 使用 iOS 风格的语义色彩系统，提供丰富的颜色选项
+  # 基础语义色
+  red-color: "#FF453A" # 语义红色（错误/警告）
+  pink-color: "#FF375F" # 语义粉色
+  purple-color: "#BF5AF2" # 语义紫色
+  indigo-color: "#5E5CE6" # 语义靛蓝
+  blue-color: "#0A84FF" # 语义蓝色
+  light-blue-color: "#66D4CF" # 浅蓝
+  cyan-color: "#5AC8F5" # 青色
+  teal-color: "#6AC4DC" # 蓝绿
+  green-color: "#32D74B" # 成功/启用
+  yellow-color: "#FFD60A" # 提示/警示
+  orange-color: "#FF9F0A" # iOS 橙色
+  brown-color: "#AC8E68" # 棕色
+  
+  # 主题主色（强调色）
+  primary-color: var(--orange-color)
+  
+  # 主色渐变系列（5%-95%）
+  ha-color-primary-05: "#331f00" # 主色 5%
+  ha-color-primary-10: "#663d00" # 主色 10%
+  ha-color-primary-20: "#995c00" # 主色 20%
+  ha-color-primary-30: "#cc7a00" # 主色 30%
+  ha-color-primary-40: var(--primary-color) # 主色 40%
+  ha-color-primary-50: "#ffa31a" # 主色 50%
+  ha-color-primary-60: "#ffad33" # 主色 60%
+  ha-color-primary-70: "#ffc266" # 主色 70%
+  ha-color-primary-80: "#ffd699" # 主色 80%
+  ha-color-primary-90: "#ffebcc" # 主色 90%
+  ha-color-primary-95: "#fff5e6" # 主色 95%
+  # ============================================================
+  # 编辑器与更多信息面板样式配置
+  # ============================================================
+  paper-dialog-background-color: rgba(55, 55, 55, 0.8) # 旧版 paper 对话框背景
+  paper-item-icon-color: white # 旧版 paper 图标颜色
+  more-info-header-background: rgba(25, 25, 25, 0.5) # 设备详情头部背景
+  lumo-body-text-color: var(--primary-text-color) # Vaadin/Lumo 系文本颜色
+  markdown-code-background-color: "#464646" # Markdown 代码块背景
+  code-editor-background-color: "#161616" # 代码编辑器背景
+  clear-background-color: var(--ha-card-background) # 清晰背景（透明场景）
+  mdc-theme-surface: var(--secondary-background-color) # MDC surface 颜色
+  material-background-color: var(--secondary-background-color) # Material 背景色
+  mdc-checkbox-unchecked-color: "#FFF" # 未选中复选框颜色
+  mdc-radio-unchecked-color: "#FFF" # 未选中单选框颜色
+  mcg-title-letter-spacing: .15em # 标题字距（某些卡片）
+  mini-media-player-base-color: white # mini-media-player 基础色
+  mini-media-player-icon-color: white # mini-media-player 图标色
+  # ============================================================
+  # 输入组件样式配置（mdc/HA）
+  # ============================================================
+  input-ink-color: var(--primary-text-color) # 输入文本墨水颜色
+  input-fill-color: transparent # 输入背景透明
+  input-disabled-fill-color: transparent # 禁用时背景透明
+  input-label-ink-color: var(--primary-text-color) # 标签文本颜色
+  input-disabled-ink-color: var(--disabled-text-color) # 禁用标签文本颜色
+  input-dropdown-icon-color: var(--primary-text-color) # 下拉箭头颜色
+  input-idle-line-color: var(--secondary-text-color) # 输入未聚焦下划线颜色
+  input-hover-line-color: var(--secondary-text-color) # 输入悬停下划线颜色
+  # ============================================================
+  # 代码编辑器与列表样式配置
+  # ============================================================
+  codemirror-property: var(--accent-color) # 代码编辑器关键字/属性颜色
+  md-list-container-color: none # Material 列表容器背景
+  # ============================================================
+  # card-mod 卡片 CSS 注入配置
+  # ============================================================
+  # card-mod 是一个 Home Assistant 自定义卡片，允许通过 CSS 自定义卡片样式
+  # 此处注入的 CSS 用于实现毛玻璃效果和特殊卡片的样式覆盖
+  card-mod-theme: "visionos_light_on"  # card-mod 主题名（需与主题名称一致）
+  card-mod-card: |  # CSS 文本块，使用 | 表示多行文本
+    /* 外部样式导入：补充图标、字体等全局视觉规则（ipados.css） */
+    @import url("/local/ipados.css");
+    
+    /* 关闭原生毛玻璃效果，统一由 ::before 伪元素控制卡片的毛玻璃强度 */
+    ha-card {
+      backdrop-filter: unset !important;
+    }
+    
+    /* 在卡片底层叠加玻璃与阴影，不影响卡片内容布局和尺寸 */
+    ha-card::before {
+      /* 必须有 content 才会渲染伪元素，这里只占位不显示文本 */
+      content: '';
+      /* 使用绝对定位，让伪元素完全覆盖在 ha-card 内部 */
+      position: absolute;
+      /* inset: 0 等价于 top/right/bottom/left 全 0，铺满整个卡片 */
+      inset: 0;
+      /* 伪元素本身背景透明，只把后面的内容做模糊处理 */
+      background: transparent;
+      /* 使用主题变量中配置的毛玻璃强度（如 blur 值） */
+      backdrop-filter: var(--ha-card-backdrop-filter);
+      /* 放在卡片内容的下方一层，避免遮挡内容 */
+      z-index: -1;
+      /* 不捕获任何鼠标事件，点击仍然落在卡片内容上 */
+      pointer-events: none;
+      /* 圆角与原卡片一致，保证伪元素不会“露边” */
+      border-radius: inherit;
+      /* 使用主题中定义的组合内外阴影，打造立体玻璃质感 */
+      box-shadow: var(--ha-card-box-shadow);
+    }
+    
+    /* 不需要玻璃层的卡片类型（合并重复选择器）：
+       - hui-heading-card：标题卡
+       - ha-card.text-only：自定义 class 的纯文字卡
+       - mushroom-title-card：mushroom 系列标题卡
+       这些卡通常希望背景完全透明或使用自身风格 */
+    :host(hui-heading-card) ha-card,
+    ha-card.text-only,
+    :host(mushroom-title-card) ha-card {
+      /* 移除背景色，只保留内部内容 */
+      background: none !important;
+      /* 同时禁用本主题的毛玻璃处理 */
+      backdrop-filter: none !important;
+    }
+    
+    :host(hui-heading-card) ha-card::before,
+    ha-card.text-only::before,
+    :host(mushroom-title-card) ha-card::before {
+      /* 对应伪元素也关闭，避免残余的玻璃/阴影层 */
+      content: none !important;
+    }
+    
+    /* 数据表背景修正：整个表格容器透明，由内部行来体现卡片玻璃背景 */
+    .mdc-data-table {
+      background-color: transparent !important;
+    }
+    .mdc-data-table__row,
+    .mdc-data-table__header-cell {
+      /* 行和表头单元格使用 ha-card 的背景色，实现表内玻璃效果 */
+      background: var(--ha-card-background) !important;
+    }
+    
+    /* bubble-card 和 mushroom chips 使用自带视觉风格，
+       不希望叠加当前主题的玻璃/阴影效果，防止视觉冲突 */
+    :host(.type-custom-bubble-card) ha-card {
+      /* 背景由 bubble-card 自己控制，这里关闭 */
+      background: none !important;
+      /* 不再为其添加毛玻璃模糊 */
+      backdrop-filter: none !important;
+      /* 不添加任何阴影，保持干净的“气泡”样式 */
+      box-shadow: none !important;
+      /* 边角半径交给 bubble-card 自己设置，这里清零 */
+      border-radius: 0px !important;
+    }
+    :host(.type-custom-bubble-card) ha-card::before,
+    :host(mushroom-chips-card) ha-card::before {
+      /* 伪元素同样关闭，彻底禁用本主题的玻璃层 */
+      content: none !important;
+      background: none !important;
+      backdrop-filter: none !important;
+    }
+    
+    /* mushroom chips 卡片本体也不叠加玻璃层和阴影 */
+    :host(mushroom-chips-card) ha-card {
+      /* 让 mushroom 自己决定背景颜色或透明度 */
+      background: none !important;
+      backdrop-filter: none !important;
+      box-shadow: none !important;
+    }
+    :host(mushroom-chips-card) mushroom-chip:hover,
+    :host(mushroom-chips-card) mushroom-template-chip:hover {
+      /* 悬停时不额外加背景/边框/阴影，保持原生轻量交互 */
+      background: transparent !important;
+      backdrop-filter: none !important;
+      box-shadow: none !important;
+      border: none !important;
+    }
+# ============================================================
+# 关灯场景主题（浅色背景）
+# ============================================================
+# 功能说明：
+# 当所有灯光关闭时，使用此主题
+# 浅色背景配合关灯场景，营造明亮的日间氛围
+#
+visionos_light_off:
+  <<: *visionos_common  # 继承开灯主题的公共配置（使用 YAML 合并键）
+  # ============================================================
+  # 背景与全局色彩配置（覆盖开灯主题的配置）
+  # ============================================================
+  background-image: "center / cover no-repeat fixed url('/local/light_off.png')"  # 背景图（关灯场景）
+  # ============================================================
+  # card-mod 卡片 CSS 注入配置
+  # ============================================================
+  card-mod-theme: "visionos_light_off"  # card-mod 主题名（与当前主题匹配）
