@@ -99,7 +99,9 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if device_id in self.devices:
             api = self.devices[device_id]
-            status = api.get_status()
+            status = api.get_status().copy()
+            previous = (self.data or {}).get(device_id, {})
+            status.setdefault("available", previous.get("available", True))
             
             # 更新协调器数据
             updated_data = {}
@@ -125,7 +127,9 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if device_id in self.devices:
             api = self.devices[device_id]
-            status = api.get_status()
+            status = api.get_status().copy()
+            previous = (self.data or {}).get(device_id, {})
+            status.setdefault("available", previous.get("available", True))
             
             # 更新协调器数据
             updated_data = {}
@@ -174,12 +178,14 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
                 # 如果设备刚刚更新过，跳过本次更新
                 if current_time - last_update < 3:  # 3秒内不重复更新
                     _LOGGER.debug(f"设备 {device_id} 最近已更新，跳过本次更新")
-                    return device_id, api.get_status()
+                    status = api.get_status().copy()
+                    status.setdefault("available", True)
+                    return device_id, status
                 
                 # 更新设备状态，调用API获取最新数据
-                await api.check_status()
-                # 获取设备状态并保存
-                status = api.get_status()
+                success = await api.check_status()
+                # 获取设备状态并保存（拷贝，避免污染 API 内部状态）
+                status = api.get_status().copy()
                 
                 # 获取定时信息，用于实体界面显示
                 try:
@@ -213,9 +219,11 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
                 except Exception as timer_err:
                     _LOGGER.debug(f"获取设备 {device_id} 定时信息失败: {timer_err}")
                 
-                # 标记设备为可用
-                status["available"] = True
-                _LOGGER.debug(f"设备 {device_id} 状态更新成功")
+                # 根据云端请求结果标记可用性
+                status["available"] = bool(success)
+                _LOGGER.debug(
+                    f"设备 {device_id} 状态更新{'成功' if success else '失败'}"
+                )
                 return device_id, status
             except asyncio.TimeoutError:
                 _LOGGER.error(f"设备 {device_id} 状态更新超时")
@@ -310,13 +318,14 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
                 # 检查api是否为None
                 if api is None:
                     _LOGGER.error(f"设备 {device_id} 的API实例为None")
-                    return
+                    return False
                 # 保存当前状态，避免API延迟导致的状态回退
                 current_status = api.get_status().copy()
                 # 调用check_status获取最新状态
-                await api.check_status()
-                # 获取设备状态并保存
-                api_status = api.get_status()
+                success = await api.check_status()
+                # 获取设备状态并保存（拷贝，避免污染 API 内部状态）
+                api_status = api.get_status().copy()
+                api_status["available"] = bool(success)
                 
                 # 获取定时信息，用于实体界面显示
                 try:
@@ -352,24 +361,35 @@ class HisenseDataUpdateCoordinator(DataUpdateCoordinator):
                 
                 # 只有当需要保留状态时才保留旧字段
                 if preserve_state:
-                    # 如果current_status中有相关字段，保留它们
-                    if "hvac_mode" in current_status:
-                        api_status["hvac_mode"] = current_status["hvac_mode"]
-                    if "fan_mode" in current_status:
-                        api_status["fan_mode"] = current_status["fan_mode"]
-                    if "mode" in current_status:
-                        api_status["mode"] = current_status["mode"]
-                    if "mode_id" in current_status:
-                        api_status["mode_id"] = current_status["mode_id"]
-                    if "temperature" in current_status:
-                        api_status["temperature"] = current_status["temperature"]
+                    # 如果current_status中有相关字段，保留它们，避免刚设置的状态被旧云端返回值覆盖
+                    for key in (
+                        "hvac_mode",
+                        "fan_mode",
+                        "mode",
+                        "mode_id",
+                        "temperature",
+                        "fan_speed",
+                        "fan_speed_id",
+                        "timer_status",
+                        "timer_hours",
+                        "timer_option",
+                        "timer_action",
+                        "remain_time",
+                    ):
+                        if key in current_status:
+                            api_status[key] = current_status[key]
                 
                 updated_data[device_id] = api_status
-                _LOGGER.debug(f"设备 {device_id} 强制刷新成功")
+                _LOGGER.debug(
+                    f"设备 {device_id} 强制刷新{'成功' if success else '失败'}"
+                )
                 # 使用async_set_updated_data更新数据并通知所有实体
                 await self.async_set_updated_data(updated_data)
+                return bool(success)
             except Exception as err:
                 _LOGGER.error(f"设备 {device_id} 强制刷新失败: {err}")
+                return False
+        return False
 
     async def async_refresh_all_devices(self):
         """

@@ -14,10 +14,17 @@
 """
 import asyncio
 import logging
+import time
 from datetime import datetime
 from homeassistant.components.fan import FanEntity, FanEntityFeature
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from .const import DOMAIN
+from .const import (
+    DOMAIN,
+    FRESH_AIR_FAN_MANUAL_SPEEDS,
+    FRESH_AIR_FAN_SPEED_BY_KEY,
+    FRESH_AIR_FAN_SPEEDS,
+)
 
 # 获取日志记录器
 _LOGGER = logging.getLogger(__name__)
@@ -99,12 +106,16 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
             "ventilate": "普通换气",
             "smart_auto": "智慧自动"
         }
-        self._attr_speed_count = 7  # 风速档位数量（自动、微风、超低、低风、中风、高风、超高）
+        # Home Assistant 的 speed_count 只统计非关闭档位（0% 固定表示关闭）。
+        # 手动百分比档位共 6 个：微风(16%)、超低(33%)、低风(50%)、中风(66%)、高风(83%)、超高(100%)；
+        # 自动档通过“风速档位”选择实体单独提供。
+        self._attr_speed_count = len(FRESH_AIR_FAN_MANUAL_SPEEDS)
         
         # 定时选项列表
         self._timer_options = self._api.get_timer_options()
         # 初始化定时状态
         self._timer_preset_mode = "关闭"
+        self._last_timer_cancel_time = 0
         
         # 定时相关属性
         self._attr_extra_state_attributes = {
@@ -159,28 +170,46 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         status = self.coordinator.get_device_status(self._device_id)
         return status.get("power_on", False)
 
+    def _get_fan_speed_info(self):
+        """返回当前风速档位信息。"""
+        status = self.coordinator.get_device_status(self._device_id)
+        fan_speed = status.get("fan_speed", "auto")
+        speed_id = FRESH_AIR_FAN_SPEED_BY_KEY.get(fan_speed)
+        if speed_id is None:
+            speed_id = status.get("fan_speed_id", 0)
+        return FRESH_AIR_FAN_SPEEDS.get(speed_id, FRESH_AIR_FAN_SPEEDS[0])
+
     @property
     def percentage(self):
         """
         返回当前风速百分比
 
-        将设备的风速状态映射为0-100的百分比值。
+        手动档位映射为 16/33/50/66/83/100。
+        自动档和关闭状态在 Home Assistant 中对应 0（自动档可通过额外属性
+        fan_speed_name / 风速档位选择实体查看和设置）。
 
         返回:
             int: 风速百分比（0-100）
         """
+        percentage = self._get_fan_speed_info()["percentage"]
+        return percentage if percentage is not None else 0
+
+    @property
+    def extra_state_attributes(self):
+        """返回额外状态属性，补充风速档位名称。"""
+        speed_info = self._get_fan_speed_info()
         status = self.coordinator.get_device_status(self._device_id)
-        fan_speed = status.get("fan_speed", "auto")
-        speed_map = {
-            "auto": 0,       # 自动
-            "breeze": 16,    # 微风
-            "ultra_low": 33, # 超低
-            "low": 50,       # 低风
-            "medium": 66,    # 中风
-            "high": 83,      # 高风
-            "ultra_high": 100 # 超高
-        }
-        return speed_map.get(fan_speed, 0)
+        attributes = dict(self._attr_extra_state_attributes)
+        attributes.update({
+            "fan_speed": speed_info["key"],
+            "fan_speed_name": speed_info["name"],
+            "fan_speed_percentage": speed_info["percentage"],
+        })
+        # 定时信息以协调器中的设备状态为准，便于与其他实体同步
+        for key in ("timer_status", "timer_hours", "timer_option"):
+            if key in status:
+                attributes[key] = status[key]
+        return attributes
 
     @property
     def preset_mode(self):
@@ -212,10 +241,11 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
 
         # 首先检查本地定时状态
         if hasattr(self._api, 'fan_speed_lookup'):  # 新风系统
-            # 新风系统使用本地定时，检查状态中是否包含定时信息
-            # 这里需要根据实际的本地定时状态字段来调整
-            # 暂时使用额外属性中的定时状态
-            return self._attr_extra_state_attributes.get("timer_option", "关闭")
+            # 优先使用协调器状态（由云端 remainTime 同步），否则用本地额外属性
+            return status.get(
+                "timer_option",
+                self._attr_extra_state_attributes.get("timer_option", "关闭")
+            )
         else:  # 空调系统
             # 空调使用云端定时
             timer_list = status.get("timer_list", [])
@@ -269,24 +299,29 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
             percentage: 风速百分比（可选）
             preset_mode: 预设模式（可选）
         """
-        # 当设备状态改变时，取消定时任务
+        # 当设备状态改变时，取消已有的定时任务（无定时时不会发云端请求）
         await self.async_cancel_timer()
         
         success = await self._api.turn_on()
+        if not success:
+            raise HomeAssistantError("开启新风系统失败")
         
-        # 如果指定了风速，设置风速
-        if success and percentage is not None:
-            await self.async_set_percentage(percentage)
+        # 如果指定了风速，直接设置一次，避免重复取消定时/重复写状态
+        if percentage is not None:
+            if percentage > 0:
+                await self._async_apply_percentage(percentage)
+            else:
+                await self.async_turn_off()
+                return
 
         # 如果指定了模式，设置模式
-        if success and preset_mode is not None:
+        if preset_mode is not None:
             await self.async_set_preset_mode(preset_mode)
 
         # 由于我们现在有了本地状态管理和状态变化通知，不需要手动刷新
         # 操作成功后，本地状态会立即更新并通知协调器
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
-        if success:
-            self.async_write_ha_state()
+        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs):
         """
@@ -303,45 +338,49 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
         if success:
             self.async_write_ha_state()
+        else:
+            raise HomeAssistantError("关闭新风系统失败")
 
     async def async_set_percentage(self, percentage: int):
         """
         设置风速百分比
 
-        将百分比映射到对应的风速档位ID。
+        将百分比映射到最接近的手动风速档位。
+        按照 Home Assistant 约定，percentage 为 0 表示关闭设备；
+        自动风速请通过“风速档位”选择实体设置。
 
         参数:
             percentage: 风速百分比（0-100）
         """
-        # 当设备状态改变时，取消定时任务
+        if percentage <= 0:
+            await self.async_turn_off()
+            return
+
+        # 当设备状态改变时，取消定时任务（无定时时不会发云端请求）
         await self.async_cancel_timer()
-        
-        # 将百分比映射到风速档位ID
-        if percentage == 0:
-            speed_id = 0  # 自动
-        elif percentage <= 16:
-            speed_id = 1  # 微风
-        elif percentage <= 33:
-            speed_id = 2  # 超低
-        elif percentage <= 50:
-            speed_id = 3  # 低风
-        elif percentage <= 66:
-            speed_id = 4  # 中风
-        elif percentage <= 83:
-            speed_id = 5  # 高风
-        else:
-            speed_id = 6  # 超高
+        await self._async_apply_percentage(percentage)
+        self.async_write_ha_state()
+
+    async def _async_apply_percentage(self, percentage: int):
+        """应用风速百分比到最接近的手动档位（不处理定时取消）。"""
+        percentage = min(int(percentage), 100)
+        # 选择百分比最接近的手动档位，兼容前端按步进取整后的百分比
+        speed_id, speed_info = min(
+            FRESH_AIR_FAN_MANUAL_SPEEDS,
+            key=lambda item: abs(item[1]["percentage"] - percentage),
+        )
 
         # 调用API设置风速
         success = await self._api.set_fan_speed(speed_id)
         if success:
-            _LOGGER.debug(f"风速设置成功: {speed_id}")
-            # 由于我们现在有了本地状态管理和状态变化通知，不需要等待API响应
-            # 操作成功后，本地状态会立即更新并通知协调器
-            # 但为了确保界面立即更新，我们调用 async_write_ha_state()
-            self.async_write_ha_state()
+            _LOGGER.debug(
+                f"风速设置成功: {speed_info['name']}({speed_info['percentage']}%)"
+            )
         else:
-            _LOGGER.error(f"风速设置失败: {speed_id}")
+            _LOGGER.error(f"风速设置失败: {speed_info['name']}")
+            raise HomeAssistantError(
+                f"设置风速失败: {speed_info['name']}({speed_info['percentage']}%)"
+            )
 
     async def async_set_preset_mode(self, preset_mode: str):
         """
@@ -377,6 +416,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
             self.async_write_ha_state()
         else:
             _LOGGER.error(f"预设模式设置失败: {preset_mode}")
+            raise HomeAssistantError(f"设置预设模式失败: {preset_mode}")
 
     async def async_set_timer_preset(self, preset_mode: str):
         """
@@ -387,33 +427,40 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         """
         if preset_mode == "关闭":
             # 取消定时
-            await self.async_cancel_timer()
+            success = await self.async_cancel_timer(force=True)
+            if not success:
+                raise HomeAssistantError("取消定时失败")
             self._attr_extra_state_attributes.update({"timer_option": "关闭"})
             self._timer_preset_mode = "关闭"
+            self.async_write_ha_state()
         else:
             # 解析小时数
             hours_str = preset_mode.replace("小时", "")
             try:
                 hours = float(hours_str)
-                # 检查当前设备状态，自动确定定时动作
-                status = self.coordinator.get_device_status(self._device_id)
-                current_power = status.get("power_on", False)
-                # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
-                action = "off" if current_power else "on"
-                
-                success = await self._api.start_countdown_timer(hours, action)
-                if success:
-                    self._attr_extra_state_attributes.update({
-                        "timer_status": "on",
-                        "timer_hours": hours,
-                        "timer_option": preset_mode
-                    })
-                    self._timer_preset_mode = preset_mode
-                    _LOGGER.debug(f"设置定时成功: {preset_mode}")
-                else:
-                    _LOGGER.error(f"设置定时失败: {preset_mode}")
-            except ValueError:
+            except ValueError as err:
                 _LOGGER.error(f"无效的定时选项: {preset_mode}")
+                raise HomeAssistantError(f"无效的定时选项: {preset_mode}") from err
+
+            # 检查当前设备状态，自动确定定时动作
+            status = self.coordinator.get_device_status(self._device_id)
+            current_power = status.get("power_on", False)
+            # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
+            action = "off" if current_power else "on"
+
+            success = await self._api.start_countdown_timer(hours, action)
+            if success:
+                self._attr_extra_state_attributes.update({
+                    "timer_status": "on",
+                    "timer_hours": hours,
+                    "timer_option": preset_mode
+                })
+                self._timer_preset_mode = preset_mode
+                self.async_write_ha_state()
+                _LOGGER.debug(f"设置定时成功: {preset_mode}")
+            else:
+                _LOGGER.error(f"设置定时失败: {preset_mode}")
+                raise HomeAssistantError(f"设置定时失败: {preset_mode}")
         # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
 
@@ -442,18 +489,49 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
                 "timer_option": option
             })
             self._timer_preset_mode = option
+            self.async_write_ha_state()
             _LOGGER.debug(f"设置定时成功: {hours}小时")
         else:
             _LOGGER.error(f"设置定时失败: {hours}小时")
+            raise HomeAssistantError(f"设置定时失败: {hours}小时")
         # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
 
-    async def async_cancel_timer(self):
+    def _has_active_timer(self) -> bool:
+        """判断当前是否可能存在需要取消的定时任务。"""
+        if self._attr_extra_state_attributes.get("timer_option", "关闭") != "关闭":
+            return True
+        if time.time() - self._last_timer_cancel_time < 60:
+            return False
+        status = self.coordinator.get_device_status(self._device_id)
+        if status.get("timer_status") == "on":
+            return True
+        if status.get("timer_option", "关闭") != "关闭":
+            return True
+        try:
+            return float(status.get("remain_time", 0) or 0) > 0
+        except (TypeError, ValueError):
+            return False
+
+    async def async_cancel_timer(self, force: bool = False):
         """
         取消定时任务
+
+        参数:
+            force: 为 True 时即使本地未检测到定时也强制调用云端取消
         """
+        if not force and not self._has_active_timer():
+            self._attr_extra_state_attributes.update({
+                "timer_status": "off",
+                "timer_hours": 0,
+                "timer_option": "关闭"
+            })
+            self._timer_preset_mode = "关闭"
+            return True
+
         success = await self._api.cancel_countdown_timer()
         if success:
+            self._last_timer_cancel_time = time.time()
             self._attr_extra_state_attributes.update({
                 "timer_status": "off",
                 "timer_hours": 0,
@@ -465,5 +543,6 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
             _LOGGER.error("取消定时失败")
         # 取消定时不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
+        return success
 
 

@@ -9,8 +9,20 @@ from typing import Callable, Dict, Any
 # 处理导入，支持作为模块和独立运行两种方式
 try:
     from .utils import getXsignFor, generate_message_id, get_timestamp
+    from .const import (
+        FRESH_AIR_FAN_SPEED_API_VALUES,
+        FRESH_AIR_FAN_SPEED_BY_API_VALUE,
+        FRESH_AIR_FAN_SPEED_BY_KEY,
+        FRESH_AIR_FAN_SPEED_LOOKUP,
+    )
 except ImportError:
     from utils import getXsignFor, generate_message_id, get_timestamp
+    from const import (
+        FRESH_AIR_FAN_SPEED_API_VALUES,
+        FRESH_AIR_FAN_SPEED_BY_API_VALUE,
+        FRESH_AIR_FAN_SPEED_BY_KEY,
+        FRESH_AIR_FAN_SPEED_LOOKUP,
+    )
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +90,11 @@ class HisenseDeviceBase:
         # 本地缓存
         self._cache = {}
         self._cache_expiry = 5  # 缓存过期时间（秒）
+
+        # 按设备串行化云端命令，避免并发请求的旧响应覆盖新状态
+        self._command_lock = asyncio.Lock()
+        # 最近一次云端响应是否包含设备 states 并已写回本地状态
+        self._last_response_updated_states = False
     
     def _generate_message_id(self):
         """生成消息ID"""
@@ -111,20 +128,26 @@ class HisenseDeviceBase:
             return False
     
     async def _robust_send_command(self, url, command_data):
-        # 首先尝试发送命令
-        for attempt in range(2):
-            if await self._send_command(url, command_data):
-                return True
+        async with self._command_lock:
+            # 首先尝试发送命令
+            for attempt in range(2):
+                if await self._send_command(url, command_data):
+                    return True
+
+                # 第一次尝试失败，尝试刷新 token 后重试
+                if attempt == 0:
+                    _LOGGER.info("尝试刷新令牌并重试命令")
+                    if not await self.refresh():
+                        _LOGGER.error("刷新令牌失败")
+                        return False
             
-            # 第一次尝试失败，尝试刷新 token 后重试
-            if attempt == 0:
-                _LOGGER.info("尝试刷新令牌并重试命令")
-                if not await self.refresh():
-                    _LOGGER.error("刷新令牌失败")
-                    return False
-        
-        _LOGGER.error("命令发送失败，已尝试最大次数")
-        return False
+            _LOGGER.error("命令发送失败，已尝试最大次数")
+            return False
+
+    def _apply_local_fallback(self, new_status):
+        """云端响应未携带设备状态时，才使用本地请求值兜底更新。"""
+        if not self._last_response_updated_states:
+            self.update_status(new_status)
     
     async def check_status(self):
         """检查设备状态"""
@@ -251,20 +274,19 @@ class HisenseDeviceBase:
             new_status: 新的设备状态
         """
         old_status = self.status.copy()
-        
-        # 检查属性变化
+
+        # 先更新状态，保证监听器读取到的都是最新值
+        self.status.update(new_status)
+        self._last_update_time = time.time()
+
+        # 再通知发生变化的属性
         for key, new_value in new_status.items():
             if key in old_status and old_status[key] != new_value:
                 self._notify_property_change(key, old_status[key], new_value)
         
-        self.status.update(new_status)
-        
         # 检查状态是否真的发生了变化
         if old_status != self.status:
             self._notify_state_change()
-        
-        # 更新最后更新时间
-        self._last_update_time = time.time()
     
     def get_last_update_time(self):
         """获取最后更新时间"""
@@ -891,7 +913,8 @@ class HiSenseAC(HisenseDevice):
         if not self.access_token:
             _LOGGER.error("access_token不存在")
             return False
-        
+
+        self._last_response_updated_states = False
         is_execute_url = "execute" in url
         
         try:
@@ -963,20 +986,21 @@ class HiSenseAC(HisenseDevice):
             return False
 
     async def _robust_send_command(self, url, command_data):
-        # 首先尝试发送命令
-        for attempt in range(2):
-            if await self._send_command(url, command_data):
-                return True
+        async with self._command_lock:
+            # 首先尝试发送命令
+            for attempt in range(2):
+                if await self._send_command(url, command_data):
+                    return True
+
+                # 第一次尝试失败，尝试刷新 token 后重试
+                if attempt == 0:
+                    _LOGGER.info("尝试刷新令牌并重试命令")
+                    if not await self.refresh():
+                        _LOGGER.error("刷新令牌失败")
+                        return False
             
-            # 第一次尝试失败，尝试刷新 token 后重试
-            if attempt == 0:
-                _LOGGER.info("尝试刷新令牌并重试命令")
-                if not await self.refresh():
-                    _LOGGER.error("刷新令牌失败")
-                    return False
-        
-        _LOGGER.error("命令发送失败，已尝试最大次数")
-        return False
+            _LOGGER.error("命令发送失败，已尝试最大次数")
+            return False
 
     def __update(self, result):
         try:
@@ -989,6 +1013,7 @@ class HiSenseAC(HisenseDevice):
                     return
                 
                 if states:
+                    self._last_response_updated_states = True
                     new_status = {}
                     new_status["power_on"] = states.get("powerStatus") == "1"
                     new_status["hvac_mode"] = self._parse_work_mode(states.get("workMode", "0"))
@@ -1039,8 +1064,8 @@ class HiSenseAC(HisenseDevice):
         command_data["payload"]["actions"][0]["params"]["onAndOff"]["value"] = "1"
         success = await self._robust_send_command(self.power_url, command_data)
         if success:
-            # 使用update_status更新状态，触发通知
-            self.update_status({"power_on": True})
+            # 云端响应已包含 states 时以设备状态为准，否则本地兜底
+            self._apply_local_fallback({"power_on": True})
             _LOGGER.debug("开启空调成功")
         else:
             _LOGGER.error("开启空调失败")
@@ -1056,8 +1081,7 @@ class HiSenseAC(HisenseDevice):
         command_data["payload"]["actions"][0]["params"]["onAndOff"]["value"] = "0"
         success = await self._robust_send_command(self.power_url, command_data)
         if success:
-            # 使用update_status更新状态，触发通知
-            self.update_status({"power_on": False})
+            self._apply_local_fallback({"power_on": False})
             _LOGGER.debug("关闭空调成功")
         else:
             _LOGGER.error("关闭空调失败")
@@ -1093,8 +1117,7 @@ class HiSenseAC(HisenseDevice):
         # 发送命令并等待结果
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({"hvac_mode": mode})
+            self._apply_local_fallback({"hvac_mode": mode})
             _LOGGER.debug(f"设置模式成功: {mode}")
         else:
             _LOGGER.error(f"设置模式失败: {mode}")
@@ -1122,8 +1145,7 @@ class HiSenseAC(HisenseDevice):
         # 发送命令并等待结果
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({"temperature": temperature})
+            self._apply_local_fallback({"temperature": temperature})
             _LOGGER.debug(f"设置温度成功: {temperature}°C")
         else:
             _LOGGER.error(f"设置温度失败: {temperature}°C")
@@ -1160,8 +1182,7 @@ class HiSenseAC(HisenseDevice):
         # 发送命令并等待结果
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({"fan_mode": fan_mode})
+            self._apply_local_fallback({"fan_mode": fan_mode})
             _LOGGER.debug(f"设置风速成功: {fan_mode}")
         else:
             _LOGGER.error(f"设置风速失败: {fan_mode}")
@@ -1186,20 +1207,20 @@ class HiSenseAC(HisenseDevice):
                 }
             }
         })
-        await self._robust_send_command(self.command_url, command_data)
-        return True
+        return await self._robust_send_command(self.command_url, command_data)
 
     async def check_status(self, force=False):
-        """检查设备状态"""
+        """检查设备状态，返回是否成功获取到云端状态"""
         # 避免频繁调用API，增加缓存机制
         current_time = time.time()
         if hasattr(self, '_last_check_time') and not force:
             # 1秒内不重复调用API
             if current_time - self._last_check_time < 1:
-                return
+                return True
         
-        await self._robust_send_command(self.check_url, self.check_data_template)
+        success = await self._robust_send_command(self.check_url, self.check_data_template)
         self._last_check_time = current_time
+        return success
 
     def get_status(self):
         """获取设备状态"""
@@ -1606,7 +1627,13 @@ class HiSenseFreshAir(HisenseDevice):
         # 扩展状态
         self.status.update({
             "mode": "energy_save",
+            "fan_speed_id": FRESH_AIR_FAN_SPEED_BY_KEY["medium"],
             "fan_speed": "medium",  # 开机默认为中风
+            "timer_status": "off",
+            "timer_hours": 0,
+            "timer_option": "关闭",
+            "timer_action": "0",
+            "remain_time": "0",
             "filter_life": 100,
             "fault": "0",
             "fault_central_fs": "--"
@@ -1618,15 +1645,7 @@ class HiSenseFreshAir(HisenseDevice):
             2: "ventilate",      # 普通换气 (14)
             3: "smart_auto",     # 智慧自动 (15)
         }
-        self.fan_speed_lookup = {
-            0: "auto",       # 自动
-            1: "breeze",     # 微风
-            2: "ultra_low",  # 超低
-            3: "low",        # 低风
-            4: "medium",     # 中风
-            5: "high",       # 高风
-            6: "ultra_high", # 超高
-        }
+        self.fan_speed_lookup = dict(FRESH_AIR_FAN_SPEED_LOOKUP)
         
     def _create_command_data(self, actions):
         """创建命令数据，确保字段顺序与抓包一致"""
@@ -1728,7 +1747,8 @@ class HiSenseFreshAir(HisenseDevice):
         if not self.access_token:
             _LOGGER.error("access_token不存在")
             return False
-        
+
+        self._last_response_updated_states = False
         # 判断是命令请求还是状态查询请求
         is_execute_url = "execute" in url
         
@@ -1821,20 +1841,21 @@ class HiSenseFreshAir(HisenseDevice):
             return False
 
     async def _robust_send_command(self, url, command_data):
-        # 首先尝试发送命令
-        for attempt in range(2):
-            if await self._send_command(url, command_data):
-                return True
+        async with self._command_lock:
+            # 首先尝试发送命令
+            for attempt in range(2):
+                if await self._send_command(url, command_data):
+                    return True
+
+                # 第一次尝试失败，尝试刷新 token 后重试
+                if attempt == 0:
+                    _LOGGER.info("尝试刷新令牌并重试命令")
+                    if not await self.refresh():
+                        _LOGGER.error("刷新令牌失败")
+                        return False
             
-            # 第一次尝试失败，尝试刷新 token 后重试
-            if attempt == 0:
-                _LOGGER.info("尝试刷新令牌并重试命令")
-                if not await self.refresh():
-                    _LOGGER.error("刷新令牌失败")
-                    return False
-        
-        _LOGGER.error("命令发送失败，已尝试最大次数")
-        return False
+            _LOGGER.error("命令发送失败，已尝试最大次数")
+            return False
 
     def _update_status(self, result):
         try:
@@ -1868,23 +1889,26 @@ class HiSenseFreshAir(HisenseDevice):
                         updated_status["mode_id"] = mode_id
                         updated_status["mode"] = self.mode_lookup.get(mode_id, "energy_save")
                     if "windSpeed" in states:
-                        wind_speed = states["windSpeed"]
-                        # 根据风速值映射到内部风速
+                        wind_speed = str(states["windSpeed"])
                         # API值: 0=自动, 1=高风, 2=中风, 3=低风, 4=超高, 5=超低, 6=微风
-                        speed_map = {
-                            "0": 0,  # 自动
-                            "1": 5,  # 高风
-                            "2": 4,  # 中风
-                            "3": 3,  # 低风
-                            "4": 6,  # 超高
-                            "5": 2,  # 超低
-                            "6": 1   # 微风
-                        }
-                        speed_id = speed_map.get(wind_speed, 0)
+                        speed_id = FRESH_AIR_FAN_SPEED_BY_API_VALUE.get(wind_speed, 0)
                         updated_status["fan_speed_id"] = speed_id
                         updated_status["fan_speed"] = self.fan_speed_lookup.get(speed_id, "auto")
                     if "remainTime" in states:
-                        updated_status["remain_time"] = states["remainTime"]
+                        remain_time = states["remainTime"]
+                        updated_status["remain_time"] = remain_time
+                        try:
+                            hours = float(remain_time)
+                        except (TypeError, ValueError):
+                            hours = 0
+                        if hours > 0:
+                            updated_status["timer_status"] = "on"
+                            updated_status["timer_hours"] = hours
+                            updated_status["timer_option"] = self._format_timer_option(hours)
+                        else:
+                            updated_status["timer_status"] = "off"
+                            updated_status["timer_hours"] = 0
+                            updated_status["timer_option"] = "关闭"
                     if "timerAction" in states:
                         updated_status["timer_action"] = states["timerAction"]
                     if "filterStatus" in states:
@@ -1896,6 +1920,7 @@ class HiSenseFreshAir(HisenseDevice):
                     
                     # 使用update_status方法更新状态并触发通知
                     if updated_status:
+                        self._last_response_updated_states = True
                         self.update_status(updated_status)
         except Exception as e:
             _LOGGER.error(f"更新状态失败: {str(e)}")
@@ -1910,11 +1935,8 @@ class HiSenseFreshAir(HisenseDevice):
         command_data = self._create_power_data("1")  # 开启命令
         success = await self._robust_send_command(self.power_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({"power_on": True})
-            
-            # 开机后设置风速为中风
-            await self.set_fan_speed(4)  # 4 对应中风
+            # 云端响应已包含 states 时以设备状态为准，否则本地兜底；不再强制覆盖风速
+            self._apply_local_fallback({"power_on": True})
         return success
 
     async def turn_off(self):
@@ -1926,8 +1948,7 @@ class HiSenseFreshAir(HisenseDevice):
         command_data = self._create_power_data("0")  # 关闭命令
         success = await self._robust_send_command(self.power_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({"power_on": False})
+            self._apply_local_fallback({"power_on": False})
         return success
 
     async def set_mode(self, mode_id: int):
@@ -1961,8 +1982,7 @@ class HiSenseFreshAir(HisenseDevice):
         # 发送命令并等待结果
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({
+            self._apply_local_fallback({
                 "mode_id": mode_id,
                 "mode": self.mode_lookup.get(mode_id, "energy_save")
             })
@@ -1980,19 +2000,9 @@ class HiSenseFreshAir(HisenseDevice):
         返回:
             bool: 命令发送成功返回True
         """
-        # 根据风速ID设置对应的值
         # 根据实际测试，API值与APP显示的对应关系：
         # API值: 0=自动, 1=高风, 2=中风, 3=低风, 4=超高, 5=超低, 6=微风
-        speed_value_map = {
-            0: "0",  # 自动
-            1: "6",  # 微风
-            2: "5",  # 超低
-            3: "3",  # 低风
-            4: "2",  # 中风
-            5: "1",  # 高风
-            6: "4"   # 超高
-        }
-        speed_value = speed_value_map.get(speed_id, "0")
+        speed_value = FRESH_AIR_FAN_SPEED_API_VALUES.get(speed_id, "0")
         actions = [{
             "command": "connector.device.command.SetWindSpeed",
             "params": {
@@ -2006,8 +2016,7 @@ class HiSenseFreshAir(HisenseDevice):
         # 发送命令并等待结果
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
-            # 只有命令成功后才更新本地状态
-            self.update_status({
+            self._apply_local_fallback({
                 "fan_speed_id": speed_id,
                 "fan_speed": self.fan_speed_lookup.get(speed_id, "auto")
             })
@@ -2022,12 +2031,13 @@ class HiSenseFreshAir(HisenseDevice):
         if hasattr(self, '_last_check_time') and not force:
             # 1秒内不重复调用API
             if current_time - self._last_check_time < 1:
-                return
+                return True
         
         # 使用devices/detail端点来获取设备状态
         command_data = self._create_check_data()
-        await self._robust_send_command(self.check_url, command_data)
+        success = await self._robust_send_command(self.check_url, command_data)
         self._last_check_time = current_time
+        return success
 
     def get_status(self):
         return self.status
@@ -2055,6 +2065,13 @@ class HiSenseFreshAir(HisenseDevice):
         command_data = self._create_command_data(actions)
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
+            self.update_status({
+                "timer_status": "on",
+                "timer_hours": float(hours),
+                "timer_option": self._format_timer_option(hours),
+                "timer_action": timer_action_value,
+                "remain_time": str(hours),
+            })
             _LOGGER.debug(f"设置本地定时成功: {hours}小时后{action}")
         else:
             _LOGGER.error(f"设置本地定时失败: {hours}小时后{action}")
@@ -2072,10 +2089,28 @@ class HiSenseFreshAir(HisenseDevice):
         command_data = self._create_command_data(actions)
         success = await self._robust_send_command(self.command_url, command_data)
         if success:
+            self.update_status({
+                "timer_status": "off",
+                "timer_hours": 0,
+                "timer_option": "关闭",
+                "timer_action": "0",
+                "remain_time": "0",
+            })
             _LOGGER.debug("取消本地定时成功")
         else:
             _LOGGER.error("取消本地定时失败")
         return success
+
+    @staticmethod
+    def _format_timer_option(hours) -> str:
+        """将小时数格式化为定时选项文本。"""
+        try:
+            hours = float(hours)
+        except (TypeError, ValueError):
+            return "关闭"
+        if hours <= 0:
+            return "关闭"
+        return f"{int(hours)}小时" if hours == int(hours) else f"{hours}小时"
 
     def has_fault(self):
         """检查是否有故障"""

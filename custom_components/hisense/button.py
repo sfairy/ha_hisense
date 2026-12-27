@@ -9,6 +9,7 @@
 - 刷新令牌按钮：刷新API访问令牌
 """
 from homeassistant.components.button import ButtonEntity
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -123,7 +124,10 @@ class HisenseACUpdateButton(CoordinatorEntity, ButtonEntity):
         调用协调器强制刷新设备状态。
         """
         _LOGGER.debug(f"按下强制更新按钮: {self._attr_unique_id}")
-        await self.coordinator.async_refresh_device(self._device_id, preserve_state=False)
+        if not await self.coordinator.async_refresh_device(
+            self._device_id, preserve_state=False
+        ):
+            raise HomeAssistantError("强制更新设备状态失败")
 
 
 class HisenseACRefreshTokenButton(CoordinatorEntity, ButtonEntity):
@@ -201,4 +205,5 @@ class HisenseACRefreshTokenButton(CoordinatorEntity, ButtonEntity):
         调用API刷新访问令牌。
         """
         _LOGGER.debug(f"按下刷新令牌按钮: {self._attr_unique_id}")
-        await self._api.refresh()
+        if not await self._api.refresh():
+            raise HomeAssistantError("刷新访问令牌失败")

@@ -21,7 +21,7 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 # 默认配置值
-DEFAULT_UPDATE_INTERVAL = 30  # 默认更新间隔（秒）
+DEFAULT_UPDATE_INTERVAL = 10  # 默认更新间隔（秒）
 MIN_UPDATE_INTERVAL = 10      # 最小更新间隔（秒），防止过于频繁的请求
 MAX_UPDATE_INTERVAL = 300     # 最大更新间隔（秒），5分钟
 

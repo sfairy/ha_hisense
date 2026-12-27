@@ -15,6 +15,7 @@
 import logging
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 
@@ -124,8 +125,28 @@ class HisenseTimerSelect(CoordinatorEntity, SelectEntity):
         
         # 检查是否有定时任务
         if hasattr(self._api, 'fan_speed_lookup'):  # 新风系统
-            # 新风系统使用本地定时，检查协调器状态中的定时信息
-            return status.get("timer_option", "关闭")
+            # 新风系统使用本地定时，优先读取解析后的 timer_option，
+            # 没有时根据剩余时间推断最接近的定时选项
+            option = status.get("timer_option")
+            if option:
+                return option
+            try:
+                remain_hours = float(status.get("remain_time", 0) or 0)
+            except (TypeError, ValueError):
+                remain_hours = 0
+            if remain_hours <= 0:
+                return "关闭"
+            closest_option = "关闭"
+            min_diff = float("inf")
+            for candidate in self._options:
+                if candidate == "关闭":
+                    continue
+                candidate_hours = float(candidate.replace("小时", ""))
+                diff = abs(candidate_hours - remain_hours)
+                if diff < min_diff:
+                    min_diff = diff
+                    closest_option = candidate
+            return closest_option
         else:  # 空调系统
             # 空调使用云端定时
             timer_list = status.get("timer_list", [])
@@ -176,24 +197,31 @@ class HisenseTimerSelect(CoordinatorEntity, SelectEntity):
         """
         if option == "关闭":
             # 取消定时
-            await self._api.cancel_countdown_timer()
+            success = await self._api.cancel_countdown_timer()
+            if not success:
+                raise HomeAssistantError("取消定时失败")
         else:
             # 解析小时数
             hours_str = option.replace("小时", "")
             try:
                 hours = float(hours_str)
-                # 检查当前设备状态，自动确定定时动作
-                status = self.coordinator.get_device_status(self._device_id)
-                current_power = status.get("power_on", False)
-                # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
-                action = "off" if current_power else "on"
-                
-                await self._api.start_countdown_timer(hours, action)
-            except ValueError:
+            except ValueError as err:
                 _LOGGER.error(f"无效的定时选项: {option}")
+                raise HomeAssistantError(f"无效的定时选项: {option}") from err
+
+            # 检查当前设备状态，自动确定定时动作
+            status = self.coordinator.get_device_status(self._device_id)
+            current_power = status.get("power_on", False)
+            # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
+            action = "off" if current_power else "on"
+
+            success = await self._api.start_countdown_timer(hours, action)
+            if not success:
+                raise HomeAssistantError(f"设置定时失败: {option}")
         
-        # 刷新设备状态
+        # 刷新设备状态（失败不影响本次定时指令已成功的结果）
         await self.coordinator.async_refresh_device(self._device_id, preserve_state=True)
+        self.async_write_ha_state()
 
 
 class HisenseTimerSensor(CoordinatorEntity, SensorEntity):
@@ -267,17 +295,23 @@ class HisenseTimerSensor(CoordinatorEntity, SensorEntity):
         
         # 检查是否有定时任务
         if hasattr(self._api, 'fan_speed_lookup'):  # 新风系统
-            # 新风系统使用本地定时，检查状态中的定时信息
-            timer_status = self._api.status.get("timer_status", "off")
+            # 新风系统使用本地定时，优先使用协调器状态，其次 API 本地状态
+            timer_status = status.get(
+                "timer_status", self._api.status.get("timer_status", "off")
+            )
             if timer_status == "on":
-                timer_hours = self._api.status.get("timer_hours", 0)
+                timer_hours = status.get(
+                    "timer_hours", self._api.status.get("timer_hours", 0)
+                )
                 # 计算目标时间
                 from datetime import datetime, timedelta
-                target_time = datetime.now() + timedelta(hours=timer_hours)
+                target_time = datetime.now() + timedelta(hours=float(timer_hours or 0))
                 target_time_str = target_time.strftime("%Y-%m-%d %H:%M")
                 # 根据当前设备状态确定动作
-                current_power = status.get("power_on", False)
-                action = "定时关机" if current_power else "定时开机"
+                timer_action = status.get(
+                    "timer_action", self._api.status.get("timer_action", "0")
+                )
+                action = "定时开机" if str(timer_action) == "1" else "定时关机"
                 return f"{target_time_str} {action}"
         else:  # 空调系统
             # 空调使用云端定时

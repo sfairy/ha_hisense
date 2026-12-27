@@ -14,9 +14,11 @@
 - 空调（Air Conditioner）
 """
 import logging
+import time
 from datetime import datetime
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode, HVACAction
 from homeassistant.const import UnitOfTemperature, ATTR_TEMPERATURE
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 
@@ -93,6 +95,7 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         self._timer_options = self._api.get_timer_options()
         self._attr_preset_modes = self._timer_options
         self._attr_preset_mode = "关闭"
+        self._last_timer_cancel_time = 0
 
         # 设置温度范围（根据用户要求：16-32°C）
         self._attr_min_temp = 16  # 最低温度
@@ -182,8 +185,10 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
             return HVACAction.OFF
 
         mode = status.get("hvac_mode", "off")
-        current_temp = status.get("current_temperature", 0)
+        current_temp = status.get("current_temperature")
         target_temp = status.get("temperature", 25)
+        if current_temp is None or target_temp is None:
+            return HVACAction.IDLE
         
         # 根据模式和温度关系决定动作状态
         if mode == "cool":
@@ -243,6 +248,15 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         返回:
             str: 当前定时选项（如"关闭"、"1小时"等）
         """
+        # 优先使用本地刚设置的定时，避免刷新前界面回退
+        local_option = self._attr_extra_state_attributes.get("timer_option", "关闭")
+        if local_option != "关闭":
+            return local_option
+
+        # 取消定时后短时间内忽略尚未刷新的旧定时列表
+        if time.time() - self._last_timer_cancel_time < 60:
+            return "关闭"
+
         # 从协调器获取定时信息，与APP同步
         status = self.coordinator.get_device_status(self._device_id)
         timer_list = status.get("timer_list", [])
@@ -336,7 +350,7 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
                 success = await self._api.turn_on()
                 if not success:
                     _LOGGER.error("开机失败，无法设置模式")
-                    return
+                    raise HomeAssistantError("开启空调失败，无法设置模式")
 
             success = await self._api.set_hvac_mode(mode)
 
@@ -345,6 +359,8 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
         if success:
             self.async_write_ha_state()
+        else:
+            raise HomeAssistantError(f"设置空调模式失败: {hvac_mode}")
 
     async def async_set_temperature(self, **kwargs):
         """
@@ -365,6 +381,8 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
             if success:
                 _LOGGER.debug(f"设置温度成功: {temperature}°C")
                 self.async_write_ha_state()
+            else:
+                raise HomeAssistantError(f"设置温度失败: {temperature}°C")
 
     async def async_set_fan_mode(self, fan_mode):
         """
@@ -392,6 +410,8 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         if success:
             _LOGGER.debug(f"设置风速成功: {fan_mode}")
             self.async_write_ha_state()
+        else:
+            raise HomeAssistantError(f"设置风速失败: {fan_mode}")
 
     async def async_turn_on(self):
         """
@@ -408,6 +428,8 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
         if success:
             self.async_write_ha_state()
+        else:
+            raise HomeAssistantError("开启空调失败")
 
     async def async_turn_off(self):
         """
@@ -424,6 +446,8 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
         if success:
             self.async_write_ha_state()
+        else:
+            raise HomeAssistantError("关闭空调失败")
 
     async def async_set_preset_mode(self, preset_mode: str):
         """
@@ -434,38 +458,41 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
         """
         if preset_mode == "关闭":
             # 取消定时
-            await self.async_cancel_timer()
+            success = await self.async_cancel_timer(force=True)
+            if not success:
+                raise HomeAssistantError("取消定时失败")
             self._attr_extra_state_attributes.update({"timer_option": "关闭"})
             self._attr_preset_mode = "关闭"
+            self.async_write_ha_state()
         else:
             # 解析小时数
             hours_str = preset_mode.replace("小时", "")
             try:
                 hours = float(hours_str)
-                # 检查当前设备状态，自动确定定时动作
-                status = self.coordinator.get_device_status(self._device_id)
-                current_power = status.get("power_on", False)
-                # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
-                action = "off" if current_power else "on"
-                
-                success = await self._api.start_countdown_timer(hours, action)
-                if success:
-                    # 保存当前状态，避免刷新时丢失
-                    current_status = status.copy()
-                    # 更新本地状态
-                    self._attr_extra_state_attributes.update({
-                        "timer_status": "on",
-                        "timer_hours": hours,
-                        "timer_option": preset_mode
-                    })
-                    self._attr_preset_mode = preset_mode
-                    _LOGGER.debug(f"设置定时成功: {preset_mode}")
-                    # 不立即刷新设备状态，避免覆盖定时设置
-                    # 定时是通过云端API设置的，设备状态中不包含定时信息
-                else:
-                    _LOGGER.error(f"设置定时失败: {preset_mode}")
-            except ValueError:
+            except ValueError as err:
                 _LOGGER.error(f"无效的定时选项: {preset_mode}")
+                raise HomeAssistantError(f"无效的定时选项: {preset_mode}") from err
+
+            # 检查当前设备状态，自动确定定时动作
+            status = self.coordinator.get_device_status(self._device_id)
+            current_power = status.get("power_on", False)
+            # 根据设备状态自动确定动作：开机->定时关机，关机->定时开机
+            action = "off" if current_power else "on"
+
+            success = await self._api.start_countdown_timer(hours, action)
+            if success:
+                # 更新本地状态，立即反馈到界面
+                self._attr_extra_state_attributes.update({
+                    "timer_status": "on",
+                    "timer_hours": hours,
+                    "timer_option": preset_mode
+                })
+                self._attr_preset_mode = preset_mode
+                self.async_write_ha_state()
+                _LOGGER.debug(f"设置定时成功: {preset_mode}")
+            else:
+                _LOGGER.error(f"设置定时失败: {preset_mode}")
+                raise HomeAssistantError(f"设置定时失败: {preset_mode}")
         # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
 
@@ -493,18 +520,44 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
                 "timer_hours": hours,
                 "timer_option": option
             })
+            self.async_write_ha_state()
             _LOGGER.debug(f"设置定时成功: {hours}小时")
         else:
             _LOGGER.error(f"设置定时失败: {hours}小时")
+            raise HomeAssistantError(f"设置定时失败: {hours}小时")
         # 定时设置不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
 
-    async def async_cancel_timer(self):
+    def _has_active_timer(self) -> bool:
+        """判断当前是否可能存在需要取消的定时任务。"""
+        if self._attr_extra_state_attributes.get("timer_option", "关闭") != "关闭":
+            return True
+        # 刚取消过定时，忽略轮询尚未刷新的旧定时列表
+        if time.time() - self._last_timer_cancel_time < 60:
+            return False
+        status = self.coordinator.get_device_status(self._device_id)
+        timer_list = status.get("timer_list") or []
+        return any(timer.get("status") == "1" for timer in timer_list)
+
+    async def async_cancel_timer(self, force: bool = False):
         """
         取消定时任务
+
+        参数:
+            force: 为 True 时即使本地未检测到定时也强制调用云端取消
         """
+        if not force and not self._has_active_timer():
+            self._attr_extra_state_attributes.update({
+                "timer_status": "off",
+                "timer_hours": 0,
+                "timer_option": "关闭"
+            })
+            self._attr_preset_mode = "关闭"
+            return True
+
         success = await self._api.cancel_countdown_timer()
         if success:
+            self._last_timer_cancel_time = time.time()
             self._attr_extra_state_attributes.update({
                 "timer_status": "off",
                 "timer_hours": 0,
@@ -516,3 +569,4 @@ class HisenseACClimate(CoordinatorEntity, ClimateEntity):
             _LOGGER.error("取消定时失败")
         # 取消定时不需要立即刷新设备状态，因为定时是通过云端API设置的
         # 设备状态中不包含定时信息，刷新会导致定时状态丢失
+        return success
