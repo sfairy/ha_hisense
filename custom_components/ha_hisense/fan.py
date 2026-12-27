@@ -157,6 +157,13 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         status = self.coordinator.get_device_status(self._device_id)
         return status.get("available", True)
 
+    def _after_command(self):
+        """立即刷新界面并安排设备状态回读。"""
+        update = getattr(self.coordinator, "async_update_from_client", None)
+        if update:
+            update(self._device_id)
+        self.async_write_ha_state()
+
     @property
     def is_on(self):
         """
@@ -320,8 +327,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
 
         # 由于我们现在有了本地状态管理和状态变化通知，不需要手动刷新
         # 操作成功后，本地状态会立即更新并通知协调器
-        # 但为了确保界面立即更新，我们调用 async_write_ha_state()
-        self.async_write_ha_state()
+        self._after_command()
 
     async def async_turn_off(self, **kwargs):
         """
@@ -337,7 +343,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         # 操作成功后，本地状态会立即更新并通知协调器
         # 但为了确保界面立即更新，我们调用 async_write_ha_state()
         if success:
-            self.async_write_ha_state()
+            self._after_command()
         else:
             raise HomeAssistantError("关闭新风系统失败")
 
@@ -359,7 +365,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
         # 当设备状态改变时，取消定时任务（无定时时不会发云端请求）
         await self.async_cancel_timer()
         await self._async_apply_percentage(percentage)
-        self.async_write_ha_state()
+        self._after_command()
 
     async def _async_apply_percentage(self, percentage: int):
         """应用风速百分比到最接近的手动档位（不处理定时取消）。"""
@@ -412,8 +418,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
             _LOGGER.debug(f"预设模式设置成功: {preset_mode}")
             # 由于我们现在有了本地状态管理和状态变化通知，不需要等待API响应
             # 操作成功后，本地状态会立即更新并通知协调器
-            # 但为了确保界面立即更新，我们调用 async_write_ha_state()
-            self.async_write_ha_state()
+            self._after_command()
         else:
             _LOGGER.error(f"预设模式设置失败: {preset_mode}")
             raise HomeAssistantError(f"设置预设模式失败: {preset_mode}")
@@ -432,7 +437,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
                 raise HomeAssistantError("取消定时失败")
             self._attr_extra_state_attributes.update({"timer_option": "关闭"})
             self._timer_preset_mode = "关闭"
-            self.async_write_ha_state()
+            self._after_command()
         else:
             # 解析小时数
             hours_str = preset_mode.replace("小时", "")
@@ -456,7 +461,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
                     "timer_option": preset_mode
                 })
                 self._timer_preset_mode = preset_mode
-                self.async_write_ha_state()
+                self._after_command()
                 _LOGGER.debug(f"设置定时成功: {preset_mode}")
             else:
                 _LOGGER.error(f"设置定时失败: {preset_mode}")
@@ -489,7 +494,7 @@ class HisenseFreshAirFan(CoordinatorEntity, FanEntity):
                 "timer_option": option
             })
             self._timer_preset_mode = option
-            self.async_write_ha_state()
+            self._after_command()
             _LOGGER.debug(f"设置定时成功: {hours}小时")
         else:
             _LOGGER.error(f"设置定时失败: {hours}小时")

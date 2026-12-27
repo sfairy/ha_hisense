@@ -1,4 +1,4 @@
-# 海信爱家 (hisense) Home Assistant 集成
+# 海信爱家 (ha_hisense) Home Assistant 集成
 
 将海信爱家账号下的空调、新风等设备接入 [Home Assistant](https://www.home-assistant.io/)，支持温控、风速、模式与定时等控制。
 
@@ -30,7 +30,7 @@
 
 ### 手动安装
 
-1. 将本仓库的 `custom_components/hisense` 目录复制到 Home Assistant 配置目录下的 `custom_components/`
+1. 将本仓库的 `custom_components/ha_hisense` 目录复制到 Home Assistant 配置目录下的 `custom_components/`
 2. 重启 Home Assistant
 
 ## 配置
@@ -50,7 +50,7 @@
 
 ```text
 ha_hisense/
-├── custom_components/hisense/
+├── custom_components/ha_hisense/
 │   ├── brand/
 │   ├── translations/
 │   ├── manifest.json

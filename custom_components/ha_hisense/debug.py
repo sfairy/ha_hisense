@@ -52,7 +52,7 @@ async def main():
         
         # 获取家庭列表
         print("\n正在获取家庭列表...")
-        home_id_list = await hisense_login.get_home_id_list(access_token)
+        home_id_list = await hisense_login.get_home_id_list(access_token, customer_id=customer_id)
         if not home_id_list:
             print("获取家庭列表失败")
             return
@@ -134,7 +134,8 @@ async def main():
                     session=session,
                     customer_id=customer_id,
                     home_id=selected_home_id,
-                    product_code=device_info.get('productCode', 'hitachi_cat1_ac_default')
+                    product_code=device_info.get('productCode', 'hitachi_cat1_ac_default'),
+                    access_token=access_token,
                 )
                 print(f"空调设备 real_device_id: {ac_device.real_device_id}")
                 
@@ -403,7 +404,8 @@ async def main():
                     session=session,
                     customer_id=customer_id,
                     home_id=selected_home_id,
-                    product_code=device_info.get('productCode', 'hitachiDcFs')
+                    product_code=device_info.get('productCode', 'hitachiDcFs'),
+                    access_token=access_token,
                 )
                 print(f"新风设备 real_device_id: {fresh_air_device.real_device_id}")
                 

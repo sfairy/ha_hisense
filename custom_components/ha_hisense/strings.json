@@ -23,6 +23,14 @@
           "ac_device_ids": "空调设备",
           "fresh_air_device_ids": "新风设备"
         }
+      },
+      "reauth_confirm": {
+        "title": "重新认证海信爱家账号",
+        "description": "登录凭证已失效，请输入新的海信爱家账号密码以恢复连接。",
+        "data": {
+          "username": "用户名",
+          "password": "密码"
+        }
       }
     },
     "error": {
@@ -31,10 +39,13 @@
       "device_list_failed": "获取设备列表失败",
       "customer_id_missing": "无法获取客户ID，请重新登录",
       "cannot_connect": "无法连接到服务器",
-      "unknown": "未知错误"
+      "unknown": "未知错误",
+      "wrong_account": "新账号下未找到已配置的设备",
+      "no_devices_selected": "请至少选择一个设备"
     },
     "abort": {
-      "already_configured": "该账号已经配置过了"
+      "already_configured": "该账号已经配置过了",
+      "reauth_successful": "重新认证成功"
     }
   },
   "options": {
@@ -53,7 +64,7 @@
   },
   "entity": {
     "climate": {
-      "hisense_ac": {
+      "ha_hisense_ac": {
         "name": "空调",
         "state_attributes": {
           "fan_mode": {
@@ -77,7 +88,7 @@
       }
     },
     "fan": {
-      "hisense_fresh_air": {
+      "ha_hisense_fresh_air": {
         "name": "新风系统",
         "state_attributes": {
           "preset_mode": {

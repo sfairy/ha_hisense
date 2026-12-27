@@ -218,6 +218,11 @@ class HisenseTimerSelect(CoordinatorEntity, SelectEntity):
             success = await self._api.start_countdown_timer(hours, action)
             if not success:
                 raise HomeAssistantError(f"设置定时失败: {option}")
+
+            # 定时成功后立即反馈本地状态
+            update = getattr(self.coordinator, "async_update_from_client", None)
+            if update:
+                update(self._device_id)
         
         # 刷新设备状态（失败不影响本次定时指令已成功的结果）
         await self.coordinator.async_refresh_device(self._device_id, preserve_state=True)

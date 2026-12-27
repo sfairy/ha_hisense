@@ -205,5 +205,5 @@ class HisenseACRefreshTokenButton(CoordinatorEntity, ButtonEntity):
         调用API刷新访问令牌。
         """
         _LOGGER.debug(f"按下刷新令牌按钮: {self._attr_unique_id}")
-        if not await self._api.refresh():
+        if not await self._api.refresh(force=True):
             raise HomeAssistantError("刷新访问令牌失败")

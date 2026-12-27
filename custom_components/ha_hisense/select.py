@@ -98,6 +98,9 @@ class HisenseFanSpeedSelect(CoordinatorEntity, SelectEntity):
         success = await self._api.set_fan_speed(speed_id)
         if success:
             _LOGGER.debug(f"风速档位设置成功: {option}")
+            update = getattr(self.coordinator, "async_update_from_client", None)
+            if update:
+                update(self._device_id)
             self.async_write_ha_state()
         else:
             _LOGGER.error(f"风速档位设置失败: {option}")

@@ -13,6 +13,7 @@
 3. 设备选择：选择要添加的设备
 """
 import logging
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
@@ -49,6 +50,8 @@ class HisenseACConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._home_id = None  # 选中的家庭ID
         self._all_devices = None  # 所有设备信息
         self._customer_id = None  # 客户ID
+        self._username = None
+        self._password = None
 
     @staticmethod
     @callback
@@ -109,13 +112,42 @@ class HisenseACConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # 登录成功，保存令牌信息
                 access_token, refresh_token, customer_id = login_result
                 _LOGGER.debug("登录成功，获取家庭列表")
-                self._home_id_list = await hisense_login.get_home_id_list(access_token)
+                self._home_id_list = await hisense_login.get_home_id_list(
+                    access_token, customer_id=customer_id
+                )
+                if not self._home_id_list:
+                    errors["base"] = "cannot_connect"
+                    return self.async_show_form(
+                        step_id="user",
+                        data_schema=vol.Schema(
+                            {
+                                vol.Required(CONF_USERNAME, description="账号"): str,
+                                vol.Required(CONF_PASSWORD, description="密码"): str,
+                            }
+                        ),
+                        errors=errors,
+                    )
                 self._access_token = access_token
                 self._refresh_token = refresh_token
                 self._customer_id = customer_id
+                self._username = user_input[CONF_USERNAME]
+                self._password = user_input[CONF_PASSWORD]
 
                 # 进入家庭选择步骤
                 return await self.async_step_home()
+            except (aiohttp.ClientError, TimeoutError) as e:
+                _LOGGER.error(f"连接海信服务器失败: {str(e)}")
+                errors["base"] = "cannot_connect"
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=vol.Schema(
+                        {
+                            vol.Required(CONF_USERNAME, description="账号"): str,
+                            vol.Required(CONF_PASSWORD, description="密码"): str,
+                        }
+                    ),
+                    errors=errors,
+                )
             except Exception as e:
                 _LOGGER.error(f"登录失败: {str(e)}")
                 errors["base"] = "invalid_auth"
@@ -258,10 +290,12 @@ class HisenseACConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "device_id": device_id,
                     "wifi_id": device_data["wifiId"],
                     "refresh_token": self._refresh_token,
+                    "access_token": self._access_token,
                     "device_type": "ac",
                     "customer_id": customer_id,  # 使用统一的 customer_id
                     "home_id": self._home_id,  # 使用用户选择的家庭ID
                     "product_code": device_product_code,  # 从设备信息中获取
+                    "partner_id": device_data.get("partnerId"),
                     "room_name": room_name,  # 房间名称
                     "display_name": display_name  # 显示名称（房间+设备）
                 })
@@ -278,10 +312,12 @@ class HisenseACConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "device_id": device_id,
                     "wifi_id": device_data["wifiId"],
                     "refresh_token": self._refresh_token,
+                    "access_token": self._access_token,
                     "device_type": "fresh_air",
                     "customer_id": customer_id,  # 使用统一的 customer_id
                     "home_id": self._home_id,  # 使用用户选择的家庭ID
                     "product_code": device_product_code,  # 从设备信息中获取
+                    "partner_id": device_data.get("partnerId"),
                     "room_name": room_name,  # 房间名称
                     "display_name": display_name  # 显示名称（房间+设备）
                 })
@@ -289,13 +325,135 @@ class HisenseACConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # 创建配置条目
             return self.async_create_entry(
                 title="海信爱家",
-                data={"devices": devices}
+                data={
+                    "devices": devices,
+                    CONF_USERNAME: self._username,
+                    CONF_PASSWORD: self._password,
+                },
             )
 
         # 显示设备选择表单
         return self.async_show_form(
             step_id="device",
             data_schema=self._get_device_schema(),
+        )
+
+    async def async_step_reauth(self, entry_data):
+        """凭证失效后重新认证。"""
+        self._username = entry_data.get(CONF_USERNAME, "")
+        return await self.async_step_reauth_confirm()
+
+    async def _async_match_reauth_devices(
+        self, login, devices, access_token, refresh_token, customer_id
+    ):
+        """确认新账号下仍包含已配置的设备，并刷新所有令牌。"""
+        home_ids = {
+            str(device["home_id"])
+            for device in devices
+            if device.get("home_id")
+        }
+        if any(not device.get("home_id") for device in devices):
+            homes = await login.get_home_id_list(access_token, customer_id=customer_id)
+            if not homes:
+                raise ValueError("获取家庭列表失败")
+            home_ids.update(str(home_id) for home_id in homes)
+        if not home_ids:
+            homes = await login.get_home_id_list(access_token, customer_id=customer_id)
+            if not homes:
+                raise ValueError("获取家庭列表失败")
+            home_ids.update(str(home_id) for home_id in homes)
+
+        visible = {}
+        for home_id in sorted(home_ids):
+            found = await login.get_all_devices(
+                access_token, home_id, refresh_token, customer_id
+            )
+            if not found:
+                raise ValueError("获取设备列表失败")
+            for group in ("ac", "fresh_air"):
+                for device_id, info in (found.get(group) or {}).items():
+                    visible[str(device_id)] = (str(home_id), info)
+
+        matched = []
+        for device in devices:
+            device_id = str(device.get("device_id"))
+            match = visible.get(device_id)
+            if not match:
+                return []
+            home_id, info = match
+            updated = {
+                **device,
+                "home_id": home_id,
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "customer_id": str(customer_id),
+            }
+            if info.get("partnerId"):
+                updated["partner_id"] = info["partnerId"]
+            if info.get("productCode"):
+                updated["product_code"] = info["productCode"]
+            if info.get("wifiId"):
+                updated["wifi_id"] = info["wifiId"]
+            matched.append(updated)
+        return matched
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """收集新凭证并更新配置条目。"""
+        errors = {}
+        if hasattr(self, "_get_reauth_entry"):
+            entry = self._get_reauth_entry()
+        else:
+            entry_id = self.context.get("entry_id")
+            entry = self.hass.config_entries.async_get_entry(entry_id)
+        if entry is None:
+            return self.async_abort(reason="reauth_successful")
+        if user_input is not None:
+            session = async_get_clientsession(self.hass)
+            login = HiSenseLogin(session=session)
+            try:
+                result = await login.login(
+                    user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
+                )
+                if not result:
+                    errors["base"] = "invalid_auth"
+                else:
+                    access_token, refresh_token, customer_id = result
+                    updated_devices = await self._async_match_reauth_devices(
+                        login,
+                        entry.data.get("devices", []),
+                        access_token,
+                        refresh_token,
+                        customer_id,
+                    )
+                    if not updated_devices:
+                        errors["base"] = "wrong_account"
+                    else:
+                        return self.async_update_reload_and_abort(
+                            entry,
+                            data_updates={
+                                "devices": updated_devices,
+                                CONF_USERNAME: user_input[CONF_USERNAME],
+                                CONF_PASSWORD: user_input[CONF_PASSWORD],
+                            },
+                        )
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                _LOGGER.error(f"重新认证失败: {err}")
+                errors["base"] = "cannot_connect"
+            except Exception as err:
+                _LOGGER.error(f"重新认证失败: {err}")
+                errors["base"] = "cannot_connect"
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_USERNAME, default=self._username or entry.data.get(CONF_USERNAME, "")
+                    ): str,
+                    vol.Required(CONF_PASSWORD): str,
+                }
+            ),
+            errors=errors,
         )
 
     def _get_device_schema(self):

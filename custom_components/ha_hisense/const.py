@@ -6,7 +6,7 @@
 """
 
 # 集成的域标识符，用于唯一标识此集成
-DOMAIN = "hisense"
+DOMAIN = "ha_hisense"
 
 # 配置项键名 - 用户登录信息
 CONF_USERNAME = "username"  # 用户名配置键，存储用户的海信爱家账号
